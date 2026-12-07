@@ -22,13 +22,15 @@ class VerifyRedirectUrl
             return $next($request);
         }
 
-        $url = parse_url($redirect);
+        if (preg_match('/[\\\\\x00-\x1F\x7F]/', $redirect) || ($url = parse_url($redirect)) === false) {
+            throw new AccessDeniedHttpException('Redirect URL not allowed.');
+        }
 
         if (isset($url['scheme']) && ! in_array(strtolower($url['scheme']), ['http', 'https'], true)) {
             throw new AccessDeniedHttpException('Redirect scheme not allowed.');
         }
 
-        if (isset($url['host']) && $url['host'] !== $request->getHost()) {
+        if ((isset($url['scheme']) || isset($url['host'])) && ($url['host'] ?? null) !== $request->getHost()) {
             throw new AccessDeniedHttpException('Redirect host mismatch.');
         }
 
