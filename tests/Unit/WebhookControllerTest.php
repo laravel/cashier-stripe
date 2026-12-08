@@ -2,12 +2,14 @@
 
 namespace Laravel\Cashier\Tests\Unit;
 
+use Illuminate\Http\Middleware\PrefersJsonResponses;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Laravel\Cashier\Events\WebhookHandled;
 use Laravel\Cashier\Events\WebhookReceived;
 use Laravel\Cashier\Http\Controllers\WebhookController;
 use Laravel\Cashier\Tests\TestCase;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
 
 class WebhookControllerTest extends TestCase
@@ -53,6 +55,49 @@ class WebhookControllerTest extends TestCase
 
         $this->assertEquals(200, $response->getStatusCode());
         $this->assertSame('', $response->getContent());
+    }
+
+    public function test_webhook_route_returns_json_error_on_invalid_signature_with_wildcard_accept_header()
+    {
+        if (! class_exists(PrefersJsonResponses::class)) {
+            $this->markTestSkipped('PrefersJsonResponses middleware is not available in this Laravel version.');
+        }
+
+        config(['cashier.webhook.secret' => 'whsec_test']);
+
+        $this->postWebhook(['id' => 'evt_123', 'type' => 'foo.bar'])
+            ->assertForbidden()
+            ->assertHeader('Content-Type', 'application/json')
+            ->assertJsonStructure(['message']);
+    }
+
+    public function test_webhook_route_returns_json_error_when_handler_throws_with_wildcard_accept_header()
+    {
+        if (! class_exists(PrefersJsonResponses::class)) {
+            $this->markTestSkipped('PrefersJsonResponses middleware is not available in this Laravel version.');
+        }
+
+        Event::listen(WebhookReceived::class, function () {
+            throw new RuntimeException('Webhook failed.');
+        });
+
+        $this->postWebhook(['id' => 'evt_123', 'type' => 'foo.bar'])
+            ->assertStatus(500)
+            ->assertHeader('Content-Type', 'application/json')
+            ->assertJsonStructure(['message']);
+    }
+
+    private function postWebhook(array $payload)
+    {
+        return $this->call(
+            'POST',
+            '/stripe/webhook',
+            [],
+            [],
+            [],
+            ['HTTP_ACCEPT' => '*/*', 'CONTENT_TYPE' => 'application/json'],
+            json_encode($payload)
+        );
     }
 
     private function request($event)

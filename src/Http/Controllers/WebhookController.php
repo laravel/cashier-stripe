@@ -2,6 +2,7 @@
 
 namespace Laravel\Cashier\Http\Controllers;
 
+use Illuminate\Http\Middleware\PrefersJsonResponses;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Routing\Controller;
@@ -26,6 +27,10 @@ class WebhookController extends Controller
      */
     public function __construct()
     {
+        if (class_exists(PrefersJsonResponses::class)) {
+            $this->middleware(PrefersJsonResponses::class);
+        }
+
         if (config('cashier.webhook.secret')) {
             $this->middleware(VerifyWebhookSignature::class);
         }
