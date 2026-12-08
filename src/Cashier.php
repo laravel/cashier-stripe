@@ -20,7 +20,7 @@ class Cashier
      *
      * @var string
      */
-    const VERSION = '16.11.0';
+    const VERSION = '16.12.0';
 
     /**
      * The Stripe API version.
