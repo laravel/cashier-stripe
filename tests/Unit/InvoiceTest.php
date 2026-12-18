@@ -9,12 +9,21 @@ use Laravel\Cashier\Discount;
 use Laravel\Cashier\Invoice;
 use Laravel\Cashier\Tests\TestCase;
 use stdClass;
+use Stripe\ApiRequestor;
 use Stripe\Customer as StripeCustomer;
 use Stripe\Discount as StripeDiscount;
+use Stripe\HttpClient\ClientInterface;
 use Stripe\Invoice as StripeInvoice;
 
 class InvoiceTest extends TestCase
 {
+    protected function tearDown(): void
+    {
+        ApiRequestor::setHttpClient(null);
+
+        parent::tearDown();
+    }
+
     public function test_it_can_return_the_invoice_date()
     {
         $stripeInvoice = new StripeInvoice();
@@ -298,5 +307,153 @@ class InvoiceTest extends TestCase
         $invoice = new Invoice($user, $stripeInvoice);
 
         $this->assertTrue($invoice->reverseChargeApplies());
+    }
+
+    public function test_invoice_line_items_include_lines_beyond_the_first_page()
+    {
+        $client = $this->fakeInvoiceLinesClient(11);
+
+        $invoice = $this->invoiceWithTotal(1100);
+
+        $lineItems = $invoice->invoiceLineItems();
+
+        $this->assertCount(11, $lineItems);
+        $this->assertSame(
+            ['il_1', 'il_2', 'il_3', 'il_4', 'il_5', 'il_6', 'il_7', 'il_8', 'il_9', 'il_10', 'il_11'],
+            array_map(fn ($item) => $item->id, $lineItems)
+        );
+        $this->assertSame(1100, array_sum(array_map(fn ($item) => $item->amount, $lineItems)));
+        $this->assertSame($invoice->rawTotal(), array_sum(array_map(fn ($item) => $item->amount, $lineItems)));
+
+        $this->assertCount(2, $client->requests);
+        $this->assertArrayNotHasKey('starting_after', $client->requests[0]);
+        $this->assertSame('il_10', $client->requests[1]['starting_after']);
+        $this->assertSame('/v1/invoices/in_test/lines', $client->paths[1]);
+        $this->assertSame(['data.price'], $client->requests[1]['expand']);
+    }
+
+    public function test_invoice_line_items_include_every_page_when_only_expanding()
+    {
+        $client = $this->fakeInvoiceLinesClient(11);
+
+        $lineItems = $this->invoiceWithTotal(1100)->invoiceLineItems(['expand' => ['data.discounts']]);
+
+        $this->assertCount(11, $lineItems);
+        $this->assertSame(['data.discounts', 'data.price'], $client->requests[1]['expand']);
+    }
+
+    public function test_it_detects_tax_on_line_items_beyond_the_first_page()
+    {
+        $this->fakeInvoiceLinesClient(11, taxedLine: 11);
+
+        $invoice = $this->invoiceWithTotal(1110);
+
+        $this->assertTrue($invoice->hasTax());
+    }
+
+    public function test_invoice_line_items_returns_a_single_page_when_paginating_explicitly()
+    {
+        $client = $this->fakeInvoiceLinesClient(25);
+
+        $invoice = $this->invoiceWithTotal(2500);
+
+        $lineItems = $invoice->invoiceLineItems(['limit' => 3]);
+
+        $this->assertSame(['il_1', 'il_2', 'il_3'], array_map(fn ($item) => $item->id, $lineItems));
+        $this->assertCount(1, $client->requests);
+
+        $lineItems = $invoice->invoiceLineItems(['starting_after' => 'il_2']);
+
+        $this->assertSame(
+            ['il_3', 'il_4', 'il_5', 'il_6', 'il_7', 'il_8', 'il_9', 'il_10', 'il_11', 'il_12'],
+            array_map(fn ($item) => $item->id, $lineItems)
+        );
+        $this->assertCount(2, $client->requests);
+
+        $lineItems = $invoice->invoiceLineItems(['ending_before' => 'il_25']);
+
+        $this->assertSame(
+            ['il_15', 'il_16', 'il_17', 'il_18', 'il_19', 'il_20', 'il_21', 'il_22', 'il_23', 'il_24'],
+            array_map(fn ($item) => $item->id, $lineItems)
+        );
+        $this->assertCount(3, $client->requests);
+    }
+
+    protected function invoiceWithTotal(int $total): Invoice
+    {
+        config(['cashier.secret' => 'sk_test_fake']);
+
+        $stripeInvoice = StripeInvoice::constructFrom([
+            'id' => 'in_test',
+            'customer' => 'cus_test',
+            'currency' => 'usd',
+            'total' => $total,
+        ]);
+
+        $user = new User();
+        $user->stripe_id = 'cus_test';
+
+        return new Invoice($user, $stripeInvoice);
+    }
+
+    /**
+     * Fake the Stripe HTTP client so that "GET /v1/invoices/in_test/lines" serves
+     * the given number of 100 cent lines, paginated like the Stripe API (10 per page by default).
+     */
+    protected function fakeInvoiceLinesClient(int $lineCount, ?int $taxedLine = null): ClientInterface
+    {
+        $client = new class($lineCount, $taxedLine) implements ClientInterface
+        {
+            public array $requests = [];
+
+            public array $paths = [];
+
+            public function __construct(public int $lineCount, public ?int $taxedLine)
+            {
+                //
+            }
+
+            public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
+            {
+                $this->requests[] = $params;
+                $this->paths[] = parse_url($absUrl, PHP_URL_PATH);
+
+                $limit = (int) ($params['limit'] ?? 10);
+
+                if (isset($params['ending_before'])) {
+                    $end = (int) substr($params['ending_before'], 3) - 1;
+                    $start = max(1, $end - $limit + 1);
+                    $hasMore = $start > 1;
+                } else {
+                    $start = isset($params['starting_after']) ? (int) substr($params['starting_after'], 3) + 1 : 1;
+                    $end = min($this->lineCount, $start + $limit - 1);
+                    $hasMore = $end < $this->lineCount;
+                }
+
+                $data = [];
+
+                for ($i = $start; $i <= $end; $i++) {
+                    $data[] = [
+                        'id' => "il_{$i}",
+                        'object' => 'line_item',
+                        'amount' => 100,
+                        'currency' => 'usd',
+                        'parent' => ['type' => 'invoice_item_details'],
+                        'taxes' => $i === $this->taxedLine ? [['amount' => 10]] : [],
+                    ];
+                }
+
+                return [json_encode([
+                    'object' => 'list',
+                    'url' => '/v1/invoices/in_test/lines',
+                    'has_more' => $hasMore,
+                    'data' => $data,
+                ]), 200, []];
+            }
+        };
+
+        ApiRequestor::setHttpClient($client);
+
+        return $client;
     }
 }
