@@ -136,6 +136,8 @@ class PaymentMethodsTest extends FeatureTestCase
 
     public function test_legacy_we_can_retrieve_an_old_default_source_as_a_default_payment_method()
     {
+        $this->markTestSkipped('Stripe deprecates the legacy Cards and Sources API used by this test.');
+
         $user = $this->createCustomer('we_can_retrieve_an_old_default_source_as_a_default_payment_method');
         $customer = $user->createAsStripeCustomer(['expand' => ['sources']]);
 
