@@ -521,6 +521,8 @@ class Invoice implements Arrayable, Jsonable, JsonSerializable
     /**
      * Get all of the invoice line items.
      *
+     * Every page of line items is retrieved unless a "limit", "starting_after" or "ending_before" parameter is given.
+     *
      * @param  array{ending_before?: string, expand?: string[], limit?: int, starting_after?: string}  $params
      * @return \Laravel\Cashier\InvoiceLineItem[]
      */
@@ -538,7 +540,11 @@ class Invoice implements Arrayable, Jsonable, JsonSerializable
             $this->invoice->id, $params
         );
 
-        return collect($stripeLineItems->data)->map(function ($line) {
+        $paginating = isset($params['limit']) || isset($params['starting_after']) || isset($params['ending_before']);
+
+        $lines = $paginating ? $stripeLineItems->data : $stripeLineItems->autoPagingIterator();
+
+        return collect($lines)->map(function ($line) {
             return new InvoiceLineItem($this, $line);
         })->all();
     }
