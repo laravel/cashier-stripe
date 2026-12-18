@@ -1114,7 +1114,7 @@ class Subscription extends Model
 
         $this->stripe_status = $stripeSubscription->status;
 
-        $this->ends_at = Carbon::createFromTimestamp($stripeSubscription->cancel_at);
+        $this->ends_at = $this->asDateTime($stripeSubscription->cancel_at);
 
         $this->save();
 

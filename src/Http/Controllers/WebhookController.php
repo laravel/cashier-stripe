@@ -77,7 +77,7 @@ class WebhookController extends Controller
 
             if (! $user->subscriptions->contains('stripe_id', $data['id'])) {
                 if (isset($data['trial_end'])) {
-                    $trialEndsAt = Carbon::createFromTimestamp($data['trial_end']);
+                    $trialEndsAt = Carbon::createFromTimestamp($data['trial_end'], date_default_timezone_get());
                 } else {
                     $trialEndsAt = null;
                 }
@@ -165,7 +165,7 @@ class WebhookController extends Controller
             // Trial ending date...
             if (array_key_exists('trial_end', $data)) {
                 if ($data['trial_end']) {
-                    $trialEnd = Carbon::createFromTimestamp($data['trial_end']);
+                    $trialEnd = Carbon::createFromTimestamp($data['trial_end'], date_default_timezone_get());
 
                     if (! $subscription->trial_ends_at || $subscription->trial_ends_at->ne($trialEnd)) {
                         $subscription->trial_ends_at = $trialEnd;
@@ -181,7 +181,7 @@ class WebhookController extends Controller
                     ? $subscription->trial_ends_at
                     : $subscription->currentPeriodEnd();
             } elseif (isset($data['cancel_at']) || isset($data['canceled_at'])) {
-                $subscription->ends_at = Carbon::createFromTimestamp($data['cancel_at'] ?? $data['canceled_at']);
+                $subscription->ends_at = Carbon::createFromTimestamp($data['cancel_at'] ?? $data['canceled_at'], date_default_timezone_get());
             } else {
                 $subscription->ends_at = null;
             }

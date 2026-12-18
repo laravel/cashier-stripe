@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Laravel\Cashier\Exceptions\IncompletePayment;
 use Laravel\Cashier\Notifications\ConfirmPayment;
+use Laravel\Cashier\Subscription;
 use Stripe\Subscription as StripeSubscription;
 
 class WebhooksTest extends FeatureTestCase
@@ -201,6 +202,85 @@ class WebhooksTest extends FeatureTestCase
         $this->assertDatabaseMissing('subscription_items', [
             'id' => $item->id,
         ]);
+    }
+
+    public function test_trial_end_from_created_webhook_is_correct_when_app_timezone_is_not_utc()
+    {
+        $this->useTimezone('Australia/Sydney');
+
+        $this->createCustomer('trial_end_from_created_webhook_is_correct_when_app_timezone_is_not_utc', ['stripe_id' => 'cus_foo']);
+        $trialEnd = Carbon::now()->addHours(2)->timestamp;
+
+        $this->postJson('stripe/webhook', [
+            'id' => 'foo',
+            'type' => 'customer.subscription.created',
+            'data' => [
+                'object' => [
+                    'id' => 'sub_foo',
+                    'customer' => 'cus_foo',
+                    'cancel_at_period_end' => false,
+                    'trial_end' => $trialEnd,
+                    'items' => [
+                        'data' => [[
+                            'id' => 'bar',
+                            'price' => ['id' => 'price_foo', 'product' => 'prod_bar'],
+                            'quantity' => 1,
+                        ]],
+                    ],
+                    'status' => 'trialing',
+                ],
+            ],
+        ])->assertOk();
+
+        $subscription = Subscription::where('stripe_id', 'sub_foo')->firstOrFail();
+
+        $this->assertSame($trialEnd, $subscription->trial_ends_at->timestamp);
+        $this->assertTrue($subscription->onTrial());
+    }
+
+    public function test_trial_end_and_cancel_at_from_updated_webhook_are_correct_when_app_timezone_is_not_utc()
+    {
+        $this->useTimezone('Australia/Sydney');
+
+        $user = $this->createCustomer('trial_end_and_cancel_at_from_updated_webhook_are_correct_when_app_timezone_is_not_utc', ['stripe_id' => 'cus_foo']);
+        $trialEnd = Carbon::now()->addHours(2)->timestamp;
+        $cancelAt = Carbon::now()->addHours(2)->timestamp;
+
+        $subscription = $user->subscriptions()->create([
+            'type' => 'main',
+            'stripe_id' => 'sub_foo',
+            'stripe_price' => 'price_foo',
+            'stripe_status' => StripeSubscription::STATUS_TRIALING,
+        ]);
+
+        $this->postJson('stripe/webhook', [
+            'id' => 'foo',
+            'type' => 'customer.subscription.updated',
+            'data' => [
+                'object' => [
+                    'id' => $subscription->stripe_id,
+                    'customer' => 'cus_foo',
+                    'cancel_at' => $cancelAt,
+                    'cancel_at_period_end' => false,
+                    'trial_end' => $trialEnd,
+                    'items' => [
+                        'data' => [[
+                            'id' => 'bar',
+                            'price' => ['id' => 'price_foo', 'product' => 'prod_bar'],
+                            'quantity' => 1,
+                        ]],
+                    ],
+                    'status' => 'trialing',
+                ],
+            ],
+        ])->assertOk();
+
+        $subscription->refresh();
+
+        $this->assertSame($trialEnd, $subscription->trial_ends_at->timestamp);
+        $this->assertSame($cancelAt, $subscription->ends_at->timestamp);
+        $this->assertTrue($subscription->onTrial());
+        $this->assertTrue($subscription->onGracePeriod());
     }
 
     public function test_trial_ends_at_is_cleared_when_trial_end_is_null_in_webhook()
@@ -449,5 +529,18 @@ class WebhooksTest extends FeatureTestCase
         $this->assertSame('main', $metadata['name'] ?? null);
         $this->assertSame('main', $metadata['type'] ?? null);
         $this->assertArrayNotHasKey('is_on_session_checkout', $metadata);
+    }
+
+    /**
+     * Run the current test with the given application timezone.
+     */
+    protected function useTimezone(string $timezone): void
+    {
+        $originalTimezone = date_default_timezone_get();
+
+        config(['app.timezone' => $timezone]);
+        date_default_timezone_set($timezone);
+
+        $this->beforeApplicationDestroyed(fn () => date_default_timezone_set($originalTimezone));
     }
 }
