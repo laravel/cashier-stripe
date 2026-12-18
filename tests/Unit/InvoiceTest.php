@@ -379,6 +379,68 @@ class InvoiceTest extends TestCase
         $this->assertCount(3, $client->requests);
     }
 
+    public function test_invoice_payments_include_payments_beyond_the_first_page()
+    {
+        $client = $this->fakeInvoicePaymentsClient(12);
+
+        $payments = $this->invoiceWithTotal(1200)->payments();
+
+        $this->assertCount(12, $payments);
+        $this->assertSame(
+            ['inpay_1', 'inpay_2', 'inpay_3', 'inpay_4', 'inpay_5', 'inpay_6', 'inpay_7', 'inpay_8', 'inpay_9', 'inpay_10', 'inpay_11', 'inpay_12'],
+            $payments->map(fn ($payment) => $payment->id)->all()
+        );
+        $this->assertSame(1200, $payments->sum(fn ($payment) => $payment->rawAmount()));
+
+        $this->assertCount(2, $client->requests);
+        $this->assertArrayNotHasKey('starting_after', $client->requests[0]);
+        $this->assertSame('inpay_10', $client->requests[1]['starting_after']);
+        $this->assertSame('in_test', $client->requests[1]['invoice']);
+    }
+
+    public function test_invoice_payments_for_an_invoice_include_payments_beyond_the_first_page()
+    {
+        $client = $this->fakeInvoicePaymentsClient(12);
+
+        $payments = $this->invoiceWithTotal(1200)->owner()->invoicePaymentsForInvoice('in_test');
+
+        $this->assertCount(12, $payments);
+        $this->assertSame('inpay_12', $payments->last()->id);
+        $this->assertCount(2, $client->requests);
+        $this->assertSame('in_test', $client->requests[1]['invoice']);
+    }
+
+    public function test_invoice_payments_for_a_payment_intent_include_payments_beyond_the_first_page()
+    {
+        $client = $this->fakeInvoicePaymentsClient(12);
+
+        $payments = $this->invoiceWithTotal(1200)->owner()->invoicePaymentsForPaymentIntent('pi_test');
+
+        $this->assertCount(12, $payments);
+        $this->assertSame('inpay_12', $payments->last()->id);
+        $this->assertSame(1200, $payments->sum(fn ($payment) => $payment->rawAmount()));
+
+        $this->assertCount(2, $client->requests);
+        $this->assertSame('inpay_10', $client->requests[1]['starting_after']);
+        $this->assertSame(
+            ['type' => 'payment_intent', 'payment_intent' => 'pi_test'],
+            $client->requests[1]['payment']
+        );
+    }
+
+    public function test_invoice_payments_with_a_single_page_make_one_request()
+    {
+        $client = $this->fakeInvoicePaymentsClient(3);
+
+        $invoice = $this->invoiceWithTotal(300);
+
+        $this->assertSame(['inpay_1', 'inpay_2', 'inpay_3'], $invoice->payments()->map(fn ($payment) => $payment->id)->all());
+        $this->assertCount(1, $client->requests);
+
+        $this->assertCount(3, $invoice->owner()->invoicePaymentsForPaymentIntent('pi_test'));
+        $this->assertCount(2, $client->requests);
+    }
+
     protected function invoiceWithTotal(int $total): Invoice
     {
         config(['cashier.secret' => 'sk_test_fake']);
@@ -447,6 +509,56 @@ class InvoiceTest extends TestCase
                     'object' => 'list',
                     'url' => '/v1/invoices/in_test/lines',
                     'has_more' => $hasMore,
+                    'data' => $data,
+                ]), 200, []];
+            }
+        };
+
+        ApiRequestor::setHttpClient($client);
+
+        return $client;
+    }
+
+    /**
+     * Fake the Stripe HTTP client so that "GET /v1/invoice_payments" serves
+     * the given number of 100 cent payments, paginated like the Stripe API (10 per page by default).
+     */
+    protected function fakeInvoicePaymentsClient(int $paymentCount): ClientInterface
+    {
+        $client = new class($paymentCount) implements ClientInterface
+        {
+            public array $requests = [];
+
+            public function __construct(public int $paymentCount)
+            {
+                //
+            }
+
+            public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
+            {
+                $this->requests[] = $params;
+
+                $limit = (int) ($params['limit'] ?? 10);
+                $start = isset($params['starting_after']) ? (int) substr($params['starting_after'], 6) + 1 : 1;
+                $end = min($this->paymentCount, $start + $limit - 1);
+
+                $data = [];
+
+                for ($i = $start; $i <= $end; $i++) {
+                    $data[] = [
+                        'id' => "inpay_{$i}",
+                        'object' => 'invoice_payment',
+                        'amount_paid' => 100,
+                        'amount_requested' => 100,
+                        'currency' => 'usd',
+                        'status' => 'paid',
+                    ];
+                }
+
+                return [json_encode([
+                    'object' => 'list',
+                    'url' => '/v1/invoice_payments',
+                    'has_more' => $end < $this->paymentCount,
                     'data' => $data,
                 ]), 200, []];
             }
