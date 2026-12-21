@@ -407,6 +407,8 @@ trait ManagesInvoices
     /**
      * Get invoice payments for a specific payment intent.
      *
+     * Every page of invoice payments is retrieved.
+     *
      * @param  string  $paymentIntentId
      * @return \Illuminate\Support\Collection<int, \Laravel\Cashier\InvoicePayment>
      */
@@ -419,13 +421,15 @@ trait ManagesInvoices
             ],
         ]);
 
-        return collect($invoicePayments->data)->map(function ($payment) {
+        return collect($invoicePayments->autoPagingIterator())->map(function ($payment) {
             return new InvoicePayment($payment);
         });
     }
 
     /**
      * Get invoice payments for a specific invoice.
+     *
+     * Every page of invoice payments is retrieved.
      *
      * @param  string  $invoiceId
      * @return \Illuminate\Support\Collection<int, \Laravel\Cashier\InvoicePayment>
@@ -436,7 +440,7 @@ trait ManagesInvoices
             'invoice' => $invoiceId,
         ]);
 
-        return collect($invoicePayments->data)->map(function ($payment) {
+        return collect($invoicePayments->autoPagingIterator())->map(function ($payment) {
             return new InvoicePayment($payment);
         });
     }
